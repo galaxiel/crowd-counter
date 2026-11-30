@@ -4,6 +4,39 @@
 les conventions de travail et l'interpréteur — ce fichier ne les répète pas,
 il les complète.
 
+## Après 3.4.0 — CANDIDATS (30/11/2026)
+
+### 1. Décomposition des franchissements écartés — candidat, NON TRANCHÉ, rien à lancer
+
+**Constat mesuré.** Segment 3600-4500 de `manif_test.mp4`, `sens=-1`, taille d'entrée
+1280 (résolution auto) : le moteur compte **36** personnes et signale **8 passages rapides**.
+Le comptage manuel de l'opérateur donne **45** — chiffre qu'il ne garantit pas lui-même
+(foule fortement occultée). **L'écart de 9 n'est donc pas établi** : le comptage humain est à
+revérifier avant d'en tirer quoi que ce soit.
+
+**Ce que « passage rapide » recouvre aujourd'hui, sans distinction.** `Compteur.passages_rapides`
+est un compteur unique : il s'incrémente dès que le côté de départ est inconnu
+(`cote_avant is None`, côté jamais écrit hors de la bande ±`epaisseur/2`). Trois causes très
+différentes y sont mélangées :
+
+| Cause | Ce qui se passe réellement | Récupérable ? |
+|---|---|---|
+| Née dans la bande | La personne apparaît déjà hors d'observation en amont (bord du cadre, apparition tardive) | Non — c'est le champ de la caméra qui décide |
+| Piste cassée | Elle était suivie ; l'occlusion tue la piste à quelques dizaines de pixels de la ligne et une piste neuve naît sans historique | Oui, par un pont de continuité **borné** (distance et durée) |
+| Parasite | Fausse détection de quelques frames qui « franchit » par tremblement | Non — il n'y a personne |
+
+Quatrième cas mécanique, aujourd'hui confondu avec le premier : le côté effacé par
+`_purger_absents` au premier trou d'une frame.
+
+**Spécification prête, non exécutée** — `D:\Bureau\Hermes_doc\crowd-counter-decomposition-ecartes.md` :
+instrumentation seule (le total ne bouge pas d'une unité), 10 tests nommés, protocole de mesure.
+
+**Ce qui serait nécessaire pour trancher** : l'histogramme par cause sur ce segment, et — seulement
+si « piste cassée » domine — un pont de continuité validé sur les quatre vidéos de référence, sans
+aucun doublon. **Aucune action tant que le comptage humain n'est pas revérifié.** Deuxième
+estimateur écarté (densité × flux) : non auditable événement par événement, signe de son erreur non
+identifiable sur place.
+
 ## v3.2.0 — REFONTE AUDIT + UI (10/11/2026, LIVRÉE)
 
 Six lots issus de l'audit lecture seule du 10/11 (`D:\Bureau\Hermes_doc\audits\crowd-counter.md`,

@@ -9,11 +9,21 @@ Les modèles livrés sont des graphes `.onnx` **inclus dans l'archive** (depuis 
 v3) ; les poids source `.pt` restent sur le poste de dev (export / fine-tuning)
 et ne sont pas dans les archives (voir le README).
 
-## [Unreleased] — 2026-11-30
+## [3.5.0] — 2026-11-30
 
 Correctifs rapides issus de l'audit du 2026-11-30 (audit statique, constats
 vérifiés un par un contre le code avant correction). Suite : **822 tests
 passés, 1 sauté** (mesuré le 30/11/2026).
+
+### Ajouté
+
+- **Annotateur — mode assisté** (`tools/annotateur.py`) : le moteur pré-remplit la session
+  (ses franchissements, position comprise) ; l'opérateur ajoute les manqués et retire les faux.
+  Le calcul tourne dans un QThread référencé, jamais détruit en marche, et la console est
+  redirigée vers le journal quand l'outil est lancé sans console (`pythonw`). Le banc aveugle
+  reste la référence.
+- **Franchissements positionnés** (`tools/verite_terrain.py`) : `evenements_moteur()` rend
+  frame, x et y de chaque franchissement du moteur, pour alimenter le pré-remplissage.
 
 ### Corrigé
 
