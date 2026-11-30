@@ -48,6 +48,7 @@ from PySide6.QtCore import (  # noqa: F401  (QEvent/QWheelEvent : tests)
 )
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QComboBox,
     QDialog,
@@ -55,6 +56,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QProgressBar,
@@ -1523,6 +1525,14 @@ class FenetrePrincipale(QMainWindow):
         → n'est branché qu'à la pause : en analyse, le flux avance tout seul.
         Le recul (←) n'existe pas — le compteur est séquentiel et étatique,
         on ne peut pas « dé-compter » une frame déjà traitée.
+
+        Garde de focus : pendant la SAISIE dans un champ éditable (nom de
+        profil, modèle, spinbox), la touche va au champ — pas au raccourci
+        (taper « s » ou un espace dans un nom ne doit pas lancer/arrêter
+        l'analyse). Mécanisme Qt natif : accepter le `ShortcutOverride`
+        (délivré au widget qui a le focus) empêche le raccourci et rend la
+        touche au champ — voir `eventFilter`. Les connexions restent des
+        méthodes bornées directes (récepteur QObject, règle du thread).
         """
         raccourcis = [
             (QKeySequence(Qt.Key.Key_Space), self._basculer_pause),
@@ -1542,6 +1552,33 @@ class FenetrePrincipale(QMainWindow):
         pas = QShortcut(QKeySequence(Qt.Key.Key_Right), self)
         pas.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         pas.activated.connect(self._pas_de_frame)
+        # La garde de focus écoute au niveau application : le
+        # `ShortcutOverride` est délivré au widget qui A LE FOCUS, pas à la
+        # fenêtre — un filtre posé sur la fenêtre ne le verrait jamais.
+        QApplication.instance().installEventFilter(self)
+
+    def _saisie_en_cours(self) -> bool:
+        """Vrai si le focus est dans un champ éditable (saisie en cours).
+
+        Lignes de texte, spinboxes et listes éditables (champ « Modèle »,
+        « nom de profil ») : la touche appartient au champ.
+        """
+        focus = QApplication.focusWidget()
+        return isinstance(focus, (QLineEdit, QAbstractSpinBox)) or (
+            isinstance(focus, QComboBox) and focus.isEditable()
+        )
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (API Qt)
+        """Pendant la saisie, accepte le `ShortcutOverride` : pas de raccourci.
+
+        Accepter cet événement dit à Qt « cette touche est une saisie, pas
+        un raccourci » : le raccourci ne se déclenche pas et le caractère
+        arrive dans le champ.
+        """
+        if event.type() == QEvent.Type.ShortcutOverride and self._saisie_en_cours():
+            event.accept()
+            return True
+        return super().eventFilter(obj, event)
 
     def _annuler_trace(self) -> None:
         """Annule un tracé de ligne en cours (Échap).
@@ -2430,12 +2467,28 @@ class FenetrePrincipale(QMainWindow):
 
         # Repli : un compteur de test n'a pas forcément `traiter_lot` — même
         # logique que le repli côté détecteur dans `Compteur.traiter_lot`.
-        if hasattr(self.compteur, "traiter_lot"):
-            resultats = self.compteur.traiter_lot(lot)
-        else:
-            resultats = [
-                self.compteur.traiter_frame(img, index, ts) for img, index, ts in lot
-            ]
+        # L'inférence tourne DANS ce slot (fil de l'IHM) : une erreur du
+        # modèle (runtime, mémoire, forme de tenseur) ne doit PAS laisser la
+        # minuterie tourner en levant à chaque tick — on arrête proprement
+        # et on le dit à l'opérateur.
+        try:
+            if hasattr(self.compteur, "traiter_lot"):
+                resultats = self.compteur.traiter_lot(lot)
+            else:
+                resultats = [
+                    self.compteur.traiter_frame(img, index, ts)
+                    for img, index, ts in lot
+                ]
+        except Exception as exc:  # noqa: BLE001 — un modèle qui plante n'arrête pas l'app
+            log.exception("inférence interrompue sur le lot en cours")
+            self.arreter()
+            self._signaler(
+                "Analyse interrompue",
+                f"Le moteur a rencontré une erreur :\n{exc}\n\n"
+                "L'analyse est arrêtée — le lot en cours n'a pas été compté.",
+                grave=True,
+            )
+            return
         self._resultat_courant = resultats[-1]
 
     def _afficher(self) -> None:

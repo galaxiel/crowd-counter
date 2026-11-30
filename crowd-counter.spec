@@ -208,7 +208,12 @@ a = Analysis(
     # officiel de recollecter 3,8 Go de DLL CUDA.
     hookspath=[str(RACINE / "hooks-v2")],
     hooksconfig={},
-    runtime_hooks=[],
+    # La sonde de diagnostic DOIT être un runtime hook du binaire : c'est le
+    # bootloader qui l'exécute avant main.py, dans le processus gelé authentique
+    # (sys.frozen / sys._MEIPASS réels). Sans elle, tools/verifier_config_gelee.py
+    # teste un chemin qui n'existe pas dans l'exe. Sans la variable d'environnement
+    # COMPTEUR_PROBE, la sonde ne fait rien (voir son docstring).
+    runtime_hooks=[str(RACINE / "tools" / "injection_probe.py")],
     excludes=[
         # -- Les trois modules torch. Le spec v1, lui, n'en listait aucun et
         #    portait tout le poids. Le retirer de

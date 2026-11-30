@@ -596,6 +596,28 @@ def test_tick_ne_traite_pas_si_pas_de_video(application, fenetre):
     assert not f._timer_traitement.isActive()
 
 
+def test_tick_encadre_une_erreur_du_moteur(application, fenetre, video_synthetique):
+    """Un modèle qui lève ne fige pas l'IHM : arrêt propre + message opérateur.
+
+    L'inférence tourne dans le slot `_tick` (fil de l'IHM) : sans garde, une
+    exception ONNX laissait la minuterie tourner en levant à chaque tick.
+    """
+
+    class CompteurQuiPlante(FauxCompteur):
+        def traiter_lot(self, lot):
+            raise RuntimeError("poids illisibles")
+
+    f = fenetre
+    f.charger_video(str(video_synthetique))
+    f.compteur = CompteurQuiPlante()
+    f._ouvrir_session()
+    f._timer_traitement.start()
+    f._tick()  # ne doit PAS lever
+    assert not f._timer_traitement.isActive()
+    assert f._en_analyse is False
+    assert "Analyse interrompue" in f.label_statut.text()
+
+
 def test_fin_de_video_met_en_pause_et_affiche_le_bilan(
     application, fenetre, video_synthetique
 ):
@@ -698,6 +720,39 @@ def test_espace_bascule_la_pause_comme_le_bouton(application, fenetre):
     finally:
         fenetre._basculer_pause = original
     assert appels == [1]
+
+
+def test_raccourci_ignore_pendant_la_saisie(application, fenetre, monkeypatch):
+    """Focus dans un champ éditable : le ShortcutOverride est accepté.
+
+    Taper « s » ou un espace dans le nom de profil ou le champ « Modèle » ne
+    doit pas déclencher le raccourci (audit 30/11/2026) : accepter le
+    `ShortcutOverride` rend la touche au champ de saisie.
+    """
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QSpinBox
+
+    def override_avec(focus):
+        monkeypatch.setattr(
+            QApplication, "focusWidget", staticmethod(lambda f=focus: f)
+        )
+        evenement = QEvent(QEvent.Type.ShortcutOverride)
+        evenement.ignore()  # un QEvent neuf est accepté par défaut
+        traite = fenetre.eventFilter(fenetre, evenement)
+        return traite, evenement.isAccepted()
+
+    champ = QLineEdit(fenetre)
+    spin = QSpinBox(fenetre)
+    combo_editable = QComboBox(fenetre)
+    combo_editable.setEditable(True)
+    combo_fige = QComboBox(fenetre)  # liste NON éditable : le raccourci agit
+
+    for focus in (champ, spin, combo_editable):
+        assert override_avec(focus) == (True, True), (
+            f"saisie en cours : le raccourci doit être désarmé pour {focus!r}"
+        )
+    assert override_avec(combo_fige) == (False, False)
+    assert override_avec(None) == (False, False)
 
 
 def test_echap_annule_un_trace_en_cours(application, fenetre):

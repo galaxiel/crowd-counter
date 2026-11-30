@@ -9,6 +9,40 @@ Les modèles livrés sont des graphes `.onnx` **inclus dans l'archive** (depuis 
 v3) ; les poids source `.pt` restent sur le poste de dev (export / fine-tuning)
 et ne sont pas dans les archives (voir le README).
 
+## [Unreleased] — 2026-11-30
+
+Correctifs rapides issus de l'audit du 2026-11-30 (audit statique, constats
+vérifiés un par un contre le code avant correction). Suite : **822 tests
+passés, 1 sauté** (mesuré le 30/11/2026).
+
+### Corrigé
+
+- **Robustesse** : l'inférence du lot de `_tick` est encadrée — une erreur du
+  modèle arrête l'analyse proprement et est signalée à l'opérateur au lieu de
+  laisser la minuterie lever à chaque tick (`interface/app.py`).
+- **Robustesse** : la fermeture de l'annotateur attend le worker moteur avec
+  une borne de 5 s (`wait(5000)`) au lieu d'un `wait()` infini
+  (`tools/annotateur.py`).
+- **Saisie** : les raccourcis clavier (Espace/Entrée/S/→) sont désarmés
+  pendant la saisie dans un champ éditable, via le `ShortcutOverride` accepté
+  par un filtre d'événements (`interface/app.py`).
+- **Build** : `.gitignore` dé-ignorait `crowd-counter-v2.spec` (nom fantôme) ;
+  la négation vise maintenant `crowd-counter.spec`. `tools/injection_probe.py`
+  est rebranché comme `runtime_hooks` du `.spec` (la sonde de vérification du
+  binaire gelé en dépend).
+- **Dépendances** : `Pillow` et `scipy` retirés de `requirements.txt` — aucun
+  module du dépôt ne les importe (le `.spec` les excluait déjà du build).
+- **Tests** : +5 tests — rejet d'une archive dont le SHA-256 ne correspond pas
+  (zip effacé, aucun staging/échange), ordre « télécharger → vérifier →
+  préparer → échanger », erreur moteur dans `_tick`, garde de focus des
+  raccourcis, attente bornée à la fermeture de l'annotateur.
+
+### Laissé ouvert (décisions produit, non tranchées ici)
+
+- Signature des releases (certificat payant) et vérification côté client.
+- Sort des poids `.pt`, console visible de l'exe, lockfile avec hashes,
+  permissions de `opencode.json`.
+
 ## [3.4.0] — 2026-11-18
 
 Les outils de banc gagnent un sélecteur de vidéo et une annotation segment par

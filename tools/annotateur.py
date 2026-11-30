@@ -920,10 +920,16 @@ class FenetreAnnotation(QWidget):
 
     def closeEvent(self, event) -> None:  # noqa: N802 (API Qt)
         self._minuteur.stop()
-        # Ne JAMAIS détruire un QThread en marche : on attend sa fin (le calcul
-        # moteur se termine de lui-même).
+        # Ne JAMAIS détruire un QThread en marche : on attend sa fin, BORNE —
+        # un calcul moteur bloqué (modèle, disque, ONNX) ne doit pas empêcher
+        # la fenêtre de se fermer. Au-delà de la borne, on journalise et on
+        # laisse le thread finir de lui-même.
         if self._worker_moteur is not None and self._worker_moteur.isRunning():
-            self._worker_moteur.wait()
+            if not self._worker_moteur.wait(5000):
+                journaliser(
+                    "fermeture : le worker moteur est encore actif après 5 s, "
+                    "il est laissé finir sans être attendu davantage"
+                )
         self.source.fermer()
         super().closeEvent(event)
 

@@ -73,9 +73,11 @@ Avant de travailler, vérifier d'un coup :
 
 ## Tests
 
-- Porte de routine rapide : `python -m pytest tests/ -q -m "not slow"` (**783 tests, ~18 s, 0 échec**).
-- Suite complète : `python -m pytest tests/ -q` — **783 passés, 1 sauté, ~15-30 s** (vérifié le 13/11/2026,
-  après les deux annotateurs ; 28 cas ajoutés en TDD).
+- Porte de routine rapide : `python -m pytest tests/ -q -m "not slow"` (**822 tests, ~28 s, 0 échec**, mesuré le 30/11/2026).
+- Suite complète : `python -m pytest tests/ -q` — **822 passés, 1 sauté, ~41 s** (vérifié le 30/11/2026,
+  après les correctifs d'audit : +5 tests — empreinte SHA-256 de l'updater,
+  erreur moteur dans `_tick`, garde de focus des raccourcis, attente bornée
+  du worker de l'annotateur).
   Le seul test `slow` est `test_detecteur.py::test_parcite_des_detections_contre_l_ancien_chemin_torch` :
   parité ONNX↔torch, **dev uniquement** (exige torch+ultralytics, un graphe `tetes-medium-1280.onnx`
   exporté et la vidéo de référence) — il se saute sur CI et machine neuve (`importorskip` + fichier absent).

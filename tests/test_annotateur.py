@@ -425,3 +425,33 @@ def test_pre_remplir_sans_video_demande_une_video(application, tmp_path):
     assert f._sans_video is True
     f.bouton_assister.click()
     assert "vidéo" in f.label_etat.text().lower()
+
+def test_fermeture_bornee_si_le_worker_moteur_bloque(application, tmp_path):
+    """`closeEvent` attend le worker moteur AVEC une borne (audit 30/11/2026).
+
+    Avant : `wait()` sans timeout — un calcul moteur bloqué (modèle, disque)
+    empêchait la fenêtre de se fermer. Le `wait` reçoit maintenant un délai
+    en millisecondes ; s'il expire, la fermeture continue quand même.
+    """
+    from PySide6.QtGui import QCloseEvent
+
+    f = construire(application, tmp_path)
+
+    class WorkerBloque:
+        def __init__(self):
+            self.attentes = []
+
+        def isRunning(self):
+            return True
+
+        def wait(self, ms=None):
+            self.attentes.append(ms)
+            return False  # « toujours actif » : simule un calcul bloqué
+
+    worker = WorkerBloque()
+    f._worker_moteur = worker
+    f.closeEvent(QCloseEvent())
+    assert worker.attentes, "le worker en cours doit être attendu"
+    assert all(a is not None and a > 0 for a in worker.attentes), (
+        f"le wait doit recevoir une borne en ms, reçu : {worker.attentes}"
+    )
