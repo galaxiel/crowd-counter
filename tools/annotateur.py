@@ -16,12 +16,14 @@ from __future__ import annotations
 import pathlib
 import re
 import sys
+import tempfile
+import time
 
 # Le script est lancé depuis `tools/` : le dépôt doit être dans le chemin pour
 # que `compteur`, `interface` et `tools` soient importables.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from PySide6.QtCore import Qt, QTimer, QUrl  # noqa: E402
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal  # noqa: E402
 from PySide6.QtGui import QDesktopServices  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -45,6 +47,42 @@ from tools import verite_terrain as banc  # noqa: E402
 #: Vitesses de lecture proposées. 0,5× par défaut : 15 i/s effectives, assez
 #: lent pour voir le franchissement, assez rapide pour parcourir le segment.
 VITESSES = [("0,15×", 0.15), ("0,25×", 0.25), ("0,5×", 0.5), ("1×", 1.0)]
+
+#: Journal quand l'outil est lancé SANS console (pythonw, double-clic) : on y
+#: redirige stdout/stderr ET le fd 2 (les logs natifs d'onnxruntime écrivent au
+#: niveau C ; un fd 2 invalide fait tomber le process). Sert aussi de trace.
+JOURNAL_FICHIER = pathlib.Path(tempfile.gettempdir()) / "crowd-counter-annotateur.log"
+
+
+def journaliser(message: str) -> None:
+    try:
+        with JOURNAL_FICHIER.open("a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {message}\n")
+    except OSError:
+        pass
+
+
+def rediriger_console_si_besoin() -> None:
+    """Sans console (pythonw), branche stdout/stderr ET le fd 2 sur le journal."""
+    import os
+
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    try:
+        flux = JOURNAL_FICHIER.open("a", encoding="utf-8", buffering=1)
+    except OSError:
+        return
+    if sys.stdout is None:
+        sys.stdout = flux
+    if sys.stderr is None:
+        sys.stderr = flux
+    try:
+        fd = flux.fileno()
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+    except OSError:
+        pass
+    journaliser("--- lancement (sans console) ---")
 
 #: Longueur du premier segment et du pas « Segment suivant », en frames. 900
 #: = la longueur du créneau de référence validé (3600-4500) ; l'opérateur reste
@@ -207,6 +245,39 @@ class SourceVide:
         pass
 
 
+class _CalculMoteur(QThread):
+    """Fait tourner le moteur hors du fil de l'IHM, pour le mode assisté.
+
+    Émet la liste `(frame, x, y)` au terme, ou l'exception. La fenêtre garde
+    une RÉFÉRENCE à ce thread (`self._worker_moteur`) : sans elle, le GC le
+    détruit en pleine exécution et le processus meurt sans message.
+    """
+
+    fini = Signal(object)
+
+    def __init__(self, parent, video, debut, fin, ligne, sens, modele=None):
+        super().__init__(parent)
+        self._args = (str(video), int(debut), int(fin), ligne, sens, modele)
+
+    def run(self) -> None:
+        video, debut, fin, ligne, sens, modele = self._args
+        journaliser(
+            f"pré-remplissage début : {video} {debut}-{fin} "
+            f"ligne={ligne} sens={sens}"
+        )
+        try:
+            evenements = banc.evenements_moteur(
+                video, debut, fin, ligne=ligne, sens=sens, modele=modele
+            )
+            journaliser(f"pré-remplissage fin : {len(evenements)} événement(s)")
+            self.fini.emit(evenements)
+        except Exception as exc:  # noqa: BLE001 — remonté à l'IHM
+            import traceback
+
+            journaliser("pré-remplissage ÉCHEC :\n" + traceback.format_exc())
+            self.fini.emit(exc)
+
+
 class FenetreAnnotation(QWidget):
     """L'outil de l'opérateur : cliquer une tête SUR la ligne, frame enregistrée.
 
@@ -258,7 +329,10 @@ class FenetreAnnotation(QWidget):
         # pour que `comparer` réutilise la même frontière, même quand on fait une
         # batterie de tests en changeant les paramètres. Sans mémoire : référence.
         self._mode_ligne = False
+        self._mode_assiste = False
         self._points_ligne: list[tuple[int, int]] = []
+        self._taille_image: tuple[int, int] | None = None
+        self._worker_moteur = None
         self.dossier_lignes = (
             pathlib.Path(dossier_lignes)
             if dossier_lignes is not None
@@ -330,10 +404,12 @@ class FenetreAnnotation(QWidget):
         self.bouton_supprimer = QPushButton("Supprimer la plus récente")
         self.bouton_enregistrer = QPushButton("Enregistrer")
         self.bouton_dossier = QPushButton("Ouvrir le dossier")
+        self.bouton_assister = QPushButton("Pré-remplir (moteur)")
         self.label_etat = QLabel(
             "Clic sur une tête SUR la ligne verte = 1 franchissement.\n"
-            "« Tracer la ligne » : place la frontière (2 clics) ; "
-            "« Inverser le sens » règle le côté compté.\n"
+            "« Tracer la ligne » (2 clics) + « Inverser le sens ».\n"
+            "« Pré-remplir (moteur) » pose les franchissements du moteur ; "
+            "clic DANS une boîte = supprimer, clic ailleurs = ajouter.\n"
             "Espace : lecture/pause · ←/→ : frame par frame."
         )
         self.label_etat.setWordWrap(True)
@@ -341,6 +417,7 @@ class FenetreAnnotation(QWidget):
         self.bouton_supprimer.clicked.connect(self._supprimer)
         self.bouton_enregistrer.clicked.connect(self._enregistrer)
         self.bouton_dossier.clicked.connect(self._ouvrir_dossier)
+        self.bouton_assister.clicked.connect(self._pre_remplir)
 
         rangee = QHBoxLayout()
         for w in (
@@ -357,6 +434,7 @@ class FenetreAnnotation(QWidget):
         colonne_liste.addWidget(self.liste, stretch=1)
         colonne_boutons = QVBoxLayout()
         for b in (
+            self.bouton_assister,
             self.bouton_annuler,
             self.bouton_supprimer,
             self.bouton_enregistrer,
@@ -394,13 +472,19 @@ class FenetreAnnotation(QWidget):
     def _afficher(self, img) -> None:
         cadre = self._ligne.dessiner(img)
         banc._ecrire_frame_number(cadre, self.source.index)
-        # Repères de TES clics récents (jamais ceux du moteur) : vert vif au
-        # frame courant, vert sombre autour — pour ne pas cliquer deux fois.
+        self._taille_image = cadre.shape[:2]
+        # Franchissements déjà posés (tes clics, ou ceux du moteur en mode
+        # assisté) : une petite BOÎTE autour du point. Vert vif au frame
+        # courant, sombre autour. Cliquer DANS une boîte la supprime.
         import cv2
 
         for frame_repere, x, y in self._clics_proches(self.source.index):
-            couleur = (0, 255, 0) if frame_repere == self.source.index else (0, 150, 0)
-            cv2.circle(cadre, (int(x), int(y)), 9, couleur, 2)
+            b = self._boite_evenement(x, y)
+            if b is None:
+                continue
+            courant = frame_repere == self.source.index
+            couleur = (0, 255, 0) if courant else (0, 200, 0)
+            cv2.rectangle(cadre, (b[0], b[1]), (b[2], b[3]), couleur, 2)
         # Points déjà posés d'une ligne en cours de tracé.
         for px, py in self._points_ligne:
             cv2.circle(cadre, (int(px), int(py)), 10, (255, 160, 0), 2)
@@ -426,6 +510,33 @@ class FenetreAnnotation(QWidget):
             for f, x, y in self.session.entrees
             if x is not None and y is not None and abs(f - index) <= PORTEE_REPERE
         ]
+
+    def _boite_evenement(
+        self, x: int, y: int
+    ) -> tuple[int, int, int, int] | None:
+        """Petite boîte (taille tête) autour d'un point de franchissement."""
+        if not self._taille_image:
+            return None
+        hauteur, largeur = self._taille_image
+        # Boîte un peu plus large que la tête stricte pour rester VISIBLE et
+        # facile à cliquer (retour opérateur : « je ne vois rien »).
+        w = max(16, round(largeur * 0.022))
+        h = max(20, round(hauteur * 0.042))
+        x1 = max(0, int(x - w / 2))
+        y1 = max(0, int(y - h / 2))
+        return (x1, y1, x1 + w, y1 + h)
+
+    def _index_evenement_sous(self, x: int, y: int) -> int | None:
+        """Indice (dans la session) du franchissement dont la boîte contient (x, y)."""
+        for i, (frame, ex, ey) in enumerate(self.session.entrees):
+            if ex is None or ey is None:
+                continue
+            if abs(frame - self.source.index) > PORTEE_REPERE:
+                continue
+            b = self._boite_evenement(ex, ey)
+            if b is not None and b[0] <= x <= b[2] and b[1] <= y <= b[3]:
+                return i
+        return None
 
     # -- Lecture -----------------------------------------------------------
 
@@ -511,9 +622,20 @@ class FenetreAnnotation(QWidget):
             )
             self._redessiner_courant()
             return
+        # EN MODE ASSISTÉ seulement : clic DANS une boîte existante -> supprime
+        # ce franchissement ; clic ailleurs -> en ajoute un. En mode aveugle
+        # (référence indépendante), tout clic AJOUTE : on ne « corrige » pas
+        # une référence qui n'a pas été pré-remplie.
+        if self._mode_assiste:
+            index = self._index_evenement_sous(x, y)
+            if index is not None:
+                self.session.supprimer(index)
+                self._maj_liste()
+                self._redessiner_courant()
+                return
         self.session.ajouter(self.source.index, x, y)
         self._maj_liste()
-        self._redessiner_courant()  # affiche tout de suite le repère du clic
+        self._redessiner_courant()  # affiche tout de suite la boîte du clic
 
     # -- Ligne de comptage -------------------------------------------------
 
@@ -558,6 +680,51 @@ class FenetreAnnotation(QWidget):
         self._reconstruire_ligne()
         self._enregistrer_ligne()
         self._redessiner_courant()
+
+    # -- Mode assisté (pré-remplissage par le moteur) ----------------------
+
+    def _pre_remplir(self) -> None:
+        if self._sans_video:
+            self.label_etat.setText("Ouvre d'abord une vidéo (« Ouvrir une vidéo… »).")
+            return
+        if self._worker_moteur is not None and self._worker_moteur.isRunning():
+            return
+        self._pause()
+        self.bouton_assister.setEnabled(False)
+        self.label_etat.setText("Calcul du moteur sur le segment… (patiente)")
+        self._worker_moteur = _CalculMoteur(
+            self, self.chemin, self.debut, self.fin, self.ligne, self.sens
+        )
+        self._worker_moteur.fini.connect(self._sur_moteur_fini)
+        self._worker_moteur.start()
+
+    def _sur_moteur_fini(self, resultat) -> None:
+        self.bouton_assister.setEnabled(True)
+        if isinstance(resultat, Exception):
+            self.label_etat.setText(f"Échec du moteur : {resultat}")
+            return
+        self._appliquer_evenements(resultat)
+
+    def _appliquer_evenements(self, evenements) -> None:
+        """Remplace la session par les franchissements du moteur (à corriger)."""
+        self._mode_assiste = True
+        self.session = SessionAnnotation()
+        for frame, x, y in evenements:
+            self.session.ajouter(frame, x, y)
+        self._maj_liste()
+        self._redessiner_courant()
+        nombre = len(self.session)
+        journaliser(f"pré-remplissage appliqué : {nombre} événement(s)")
+        if nombre == 0:
+            self.label_etat.setText(
+                "Moteur : 0 franchissement sur ce segment.\n"
+                "Vérifie la ligne (« Tracer la ligne ») et le sens (« Inverser le sens »)."
+            )
+        else:
+            self.label_etat.setText(
+                f"Pré-rempli : {nombre} franchissements du moteur.\n"
+                "Corrige : clic DANS une boîte = supprimer ; clic ailleurs = ajouter."
+            )
 
     def _annuler(self) -> None:
         self.session.annuler()
@@ -627,6 +794,9 @@ class FenetreAnnotation(QWidget):
         debut = max(0, int(debut))
         fin = max(debut + 1, int(fin))
         self.debut, self.fin = debut, fin
+        # Changer de plage recharge une session « neuve » : on quitte le mode
+        # assisté (l'opérateur relancera « Pré-remplir » s'il le veut).
+        self._mode_assiste = False
         # Bornes de la source = plage courante : la navigation s'arrête à fin.
         self.source.debut = debut
         self.source.fin = fin
@@ -750,11 +920,16 @@ class FenetreAnnotation(QWidget):
 
     def closeEvent(self, event) -> None:  # noqa: N802 (API Qt)
         self._minuteur.stop()
+        # Ne JAMAIS détruire un QThread en marche : on attend sa fin (le calcul
+        # moteur se termine de lui-même).
+        if self._worker_moteur is not None and self._worker_moteur.isRunning():
+            self._worker_moteur.wait()
         self.source.fermer()
         super().closeEvent(event)
 
 
 def main(argv: list[str] | None = None) -> None:
+    rediriger_console_si_besoin()
     import cv2
 
     argv = sys.argv[1:] if argv is None else argv

@@ -121,6 +121,9 @@ def mesurer(
         # le moteur a compté, et c'est précisément ce qui manque pour
         # comparer à un comptage humain frame par frame.
         "evenements": [ev.frame for ev in compteur.evenements],
+        # Position du franchissement (x, y) : pour pré-remplir l'annotateur
+        # assisté (l'événement moteur y est posé comme une boîte à corriger).
+        "evenements_pos": [(ev.frame, ev.x, ev.y) for ev in compteur.evenements],
         "frames": traitees,
         "secondes": ecoule,
         "ips": traitees / ecoule if ecoule > 0 else 0.0,

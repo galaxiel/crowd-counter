@@ -391,3 +391,37 @@ def test_enregistrer_affiche_le_chemin_dans_la_fenetre(application, tmp_path):
     cliquer_video(f, application)
     f.bouton_enregistrer.click()
     assert str(sortie) in f.label_etat.text()
+
+
+# -- Mode assisté (pré-remplissage moteur) ---------------------------------
+
+
+def test_appliquer_evenements_remplit_la_session(application, tmp_path):
+    f = construire(application, tmp_path)
+    f._appliquer_evenements([(3600, 300, 300), (3605, 500, 300)])
+    assert len(f.session) == 2
+    assert f.liste.count() == 2
+
+
+def test_clic_dans_une_boite_du_moteur_la_supprime(application, tmp_path):
+    f = construire(application, tmp_path)
+    f._appliquer_evenements([(3600, 300, 300), (3605, 500, 300)])
+    # Clic sur le point du 2e événement : dans sa boîte -> le supprime.
+    f._sur_clic(500, 300)
+    assert len(f.session) == 1
+    assert all((x, y) != (500, 300) for _fr, x, y in f.session.entrees)
+
+
+def test_pre_remplir_sans_video_demande_une_video(application, tmp_path):
+    f = FenetreAnnotation(
+        chemin="D:/nexistepas.mp4",
+        debut=0,
+        fin=900,
+        nb_frames=1000,
+        dossier_lignes=tmp_path,
+    )
+    f.show()
+    application.processEvents()
+    assert f._sans_video is True
+    f.bouton_assister.click()
+    assert "vidéo" in f.label_etat.text().lower()

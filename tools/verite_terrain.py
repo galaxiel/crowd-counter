@@ -476,6 +476,48 @@ def _afficher(r: dict) -> None:
         print("ÉCART ZÉRO : chaque franchissement est vu des deux côtés.")
 
 
+def evenements_moteur(
+    video: str | pathlib.Path,
+    debut: int = DEBUT_REF,
+    fin: int = FIN_REF,
+    modele: str | None = None,
+    imgsz: int | None = None,
+    ligne: tuple[float, float, float, float] | None = None,
+    sens: int | None = None,
+) -> list[tuple[int, int, int]]:
+    """Franchissements du moteur avec leur position `(frame, x, y)`.
+
+    Prévu pour le pré-remplissage de l'annotateur ASSISTÉ : l'opérateur corrige
+    (ajoute les manqués, retire les faux). Ce n'est PAS la référence
+    indépendante — le banc aveugle reste l'annotation sans pré-remplissage.
+    """
+    from mesurer_reference import mesurer
+
+    chemin_video = str(video)
+    pts_ligne, sens_ligne = _ligne_effective(chemin_video, ligne, sens)
+    if imgsz is None:
+        import cv2
+
+        cap = cv2.VideoCapture(chemin_video)
+        if not cap.isOpened():
+            raise FileNotFoundError(f"vidéo illisible : {chemin_video}")
+        largeur = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        hauteur = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        cap.release()
+        imgsz = taille_entree_automatique(largeur, hauteur)
+    resultat = mesurer(
+        chemin_video,
+        debut,
+        fin,
+        modele=modele,
+        imgsz=imgsz,
+        verbose=True,
+        ligne=pts_ligne,
+        sens=sens_ligne,
+    )
+    return resultat.get("evenements_pos", [])
+
+
 def _lire_ligne(texte: str) -> tuple[float, float, float, float]:
     """`"x1,y1,x2,y2"` -> tuple. Accepte aussi le point-virgule comme séparateur."""
     vals = [float(v) for v in texte.replace(";", ",").split(",")]

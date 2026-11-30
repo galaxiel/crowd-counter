@@ -48,7 +48,11 @@ from compteur.config import Config, resoudre_modele  # noqa: E402
 from compteur.detecteur import Detecteur, charger_modele  # noqa: E402
 from interface.widgets_video import WidgetVideo  # noqa: E402
 from tools import verite_terrain as banc  # noqa: E402
-from tools.annotateur import SourceVide, SourceVideo  # noqa: E402
+from tools.annotateur import (  # noqa: E402
+    SourceVide,
+    SourceVideo,
+    rediriger_console_si_besoin,
+)
 
 #: Côté minimal d'une boîte, en pixels image : en dessous, le glissé est un
 #: clic accidentel, pas une annotation.
@@ -697,6 +701,7 @@ class FenetreBoites(QWidget):
 
 
 def main(argv: list[str] | None = None) -> None:
+    rediriger_console_si_besoin()
     import cv2
 
     argv = sys.argv[1:] if argv is None else argv
